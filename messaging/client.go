@@ -1,4 +1,4 @@
-package encoding
+package messaging
 
 import (
 	"bytes"
@@ -19,6 +19,7 @@ type Consumer struct {
 	count          map[string]int
 	footerReceived map[string]bool
 	headerReceived map[string]bool
+	err            error
 }
 
 // Note: this initial implementation is not thread safe
@@ -56,69 +57,64 @@ func (c *Consumer) complete(id string) bool {
 
 // TODO: change records slice to slice-on-disk cuz can be long
 func (c *Consumer) Consume(buf []byte) (string, bool, error) {
+	var decodedValue interface{}
+
 	h := &Header{}
-	// reader := bytes.NewReader(buf)
 	err := gob.NewDecoder(bytes.NewBuffer(buf)).Decode(h)
-	if err != nil && !wrongTypeError(err) {
-		return "", false, err
-	}
-	if err == nil {
-		_, ok := c.records[h.HID]
-		if !ok {
-			c.newMessage(h.HID)
-		}
-		c.headerReceived[h.HID] = true
-		c.headers[h.HID] = *h
-		return h.HID, false, nil
-	}
-
-	f := &Footer{}
-	err = gob.NewDecoder(bytes.NewReader(buf)).Decode(f)
-	if err != nil && !wrongTypeError(err) {
-		return "", false, err
-	}
-	if err == nil {
-		_, ok := c.records[f.FID]
-		if !ok {
-			c.newMessage(f.FID)
-			c.totalCnt[f.FID] = f.TotalCount
-			c.footerReceived[f.FID] = true
-		}
-		return f.FID, c.complete(f.FID), nil
-	}
-
-	r := &Row{}
-	err = gob.NewDecoder(bytes.NewReader(buf)).Decode(r)
 	if err != nil {
 		return "", false, err
 	}
-	records, ok := c.records[r.ID]
-	if !ok {
-		c.newMessage(r.ID)
-		records = c.records[r.ID]
-	}
+	wrongType := ""
 
-	if r.Number >= len(records) {
-		records = make([]*Row, r.Number+1)
-		for i := range c.records[r.ID] {
-			records[i] = c.records[r.ID][i]
+	switch v := decodedValue.(type) {
+	case Header:
+		_, ok := c.records[v.HID]
+		if !ok {
+			c.newMessage(v.HID)
 		}
-		c.records[r.ID] = records
-	}
-
-	c.records[r.ID][r.Number] = r
-	c.count[r.ID]++
-
-	if c.complete(r.ID) {
-		// if the actual number of records < initially allocated array
-		rows := make([]*Row, c.count[r.ID])
-		for i := range rows {
-			rows[i] = records[i]
+		c.headerReceived[v.HID] = true
+		c.headers[v.HID] = v
+		return v.HID, c.complete(v.HID), nil
+	case Footer:
+		_, ok := c.records[v.FID]
+		if !ok {
+			c.newMessage(v.FID)
 		}
-		c.records[r.ID] = rows
+		c.totalCnt[v.FID] = v.TotalCount
+		c.footerReceived[v.FID] = true
+		c.err = v.Err
+	case Row:
+		records, ok := c.records[v.ID]
+		if !ok {
+			c.newMessage(v.ID)
+			records = c.records[v.ID]
+		}
+		r := v
+		if r.Number >= len(records) {
+			records = make([]*Row, r.Number+1)
+			for i := range c.records[r.ID] {
+				records[i] = c.records[r.ID][i]
+			}
+			c.records[r.ID] = records
+		}
+
+		c.records[r.ID][r.Number] = &r
+		c.count[r.ID]++
+
+		if c.complete(r.ID) {
+			// if the actual number of records < initially allocated array
+			rows := make([]*Row, c.count[r.ID])
+			for i := range rows {
+				rows[i] = records[i]
+			}
+			c.records[r.ID] = rows
+		}
+		return r.ID, c.complete(r.ID), nil
+	default:
+		wrongType = fmt.Sprintf("%T", v)
 	}
 
-	return r.ID, c.complete(r.ID), nil
+	return "", false, fmt.Errorf("unknown type %s", wrongType)
 }
 
 func (c *Consumer) GetRows(id string) (Rows, error) {
@@ -136,46 +132,6 @@ func (c *Consumer) GetRows(id string) (Rows, error) {
 		}, nil
 	}
 	return nil, ErrNotReady
-}
-
-type RowsImpl struct {
-	current int
-	id      string
-	fields  []string
-	records []*Row
-}
-
-func (r *RowsImpl) Next() bool {
-	r.current++
-	return r.current < len(r.records)
-}
-
-func (r *RowsImpl) Scan(dest ...any) error {
-	if r.current >= len(r.records) {
-		return fmt.Errorf("reached the end of the rows set")
-	}
-
-	record := r.records[r.current]
-
-	if len(dest) != len(record.Fields) {
-		return fmt.Errorf("expected %d fields, got %d", len(record.Fields), len(dest))
-	}
-
-	for i := range dest {
-		err := assign(dest[i], record.Fields[i])
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *RowsImpl) Close() error {
-	return nil
-}
-
-func (r *RowsImpl) Columns() ([]string, error) {
-	return r.fields, nil
 }
 
 func NewConsumer() MessageReceiver {

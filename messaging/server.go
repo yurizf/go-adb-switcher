@@ -1,4 +1,4 @@
-package encoding
+package messaging
 
 import (
 	"bytes"
@@ -33,30 +33,89 @@ type Producer struct {
 	id             string
 	count          int
 	firstRowFields []any
+	err            error
 }
 
+// so, if we are streaming it, when we get an error on  Next() record
+// header already went down the wire.
+// so, we should add error field to footer
 type MessageBuilder interface {
-	Header(rows Rows) (*bytes.Buffer, error)
+	QueryHeader(rows Rows) (*bytes.Buffer, error)
+	InsertHeader(err error, nums ...int64) (*bytes.Buffer, error)
 	Next(rows Rows) (*bytes.Buffer, error)
 }
 
-func (rs *Producer) Header(rows Rows) (*bytes.Buffer, error) {
+func encode(a any) (*bytes.Buffer, error) {
+	buf := new(bytes.Buffer)
+	if err := gob.NewEncoder(buf).Encode(a); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+func (rs *Producer) InsertHeader(err error, nums ...int64) (*bytes.Buffer, error) {
+	rs.err = err
+	h := Header{
+		HID: rs.id,
+	}
+	if err != nil {
+		h.Err = err
+		b, eerr := encode(h)
+		if eerr != nil {
+			return nil, eerr
+		}
+		return b, nil
+	}
+	if len(nums) == 2 {
+		h.LastInsertId = nums[0]
+		h.RowsAffected = nums[1]
+		b, eerr := encode(h)
+		if eerr != nil {
+			return nil, eerr
+		}
+		return b, nil
+	}
+	b, eerr := encode(h)
+	if eerr != nil {
+		return nil, eerr
+	}
+	return b, nil
+}
+
+func (rs *Producer) QueryHeader(rows Rows) (*bytes.Buffer, error) {
 	if rs.headerCalled {
 		return nil, errors.New("header called more than once")
+	}
+
+	h := Header{
+		HID: rs.id,
 	}
 
 	if rows.Next() {
 		columns, err := rows.Columns()
 		if err != nil {
-			return nil, err
+			h.Err = err
+			rs.err = err
+			b, eerr := encode(h)
+			if eerr != nil {
+				return nil, errors.Join(err, eerr)
+			}
+			return b, err
 		}
 		rs.headerCalled = true
 		rs.columns = len(columns)
 
-		h := Header{
-			HID:    rs.id,
-			Fields: columns,
+		h.Fields, err = rows.Fields()
+		if err != nil {
+			h.Err = err
+			rs.err = err
+			b, eerr := encode(h)
+			if eerr != nil {
+				return nil, errors.Join(err, eerr)
+			}
+			return b, err
 		}
+		h.Empty = false
 
 		rs.firstRowFields = make([]any, len(columns))
 
@@ -67,17 +126,20 @@ func (rs *Producer) Header(rows Rows) (*bytes.Buffer, error) {
 
 		// remember
 		if err = rows.Scan(pointers...); err != nil {
-			return nil, err
+			h.Err = err
+			rs.err = err
+			b, eerr := encode(h)
+			if eerr != nil {
+				return nil, errors.Join(err, eerr)
+			}
+			return b, err
 		}
-
-		buf := new(bytes.Buffer)
-		// encode header
-		if err := gob.NewEncoder(buf).Encode(h); err != nil {
-			return nil, err
-		}
-		return buf, nil
+	} else {
+		h.Empty = true
 	}
-	return nil, ErrNoNext
+
+	buf, err := encode(h)
+	return buf, err
 }
 
 func (rs *Producer) Next(rows Rows) (*bytes.Buffer, error) {
@@ -99,6 +161,7 @@ func (rs *Producer) Next(rows Rows) (*bytes.Buffer, error) {
 			pointers[i] = &row.Fields[i]
 		}
 		if err := rows.Scan(pointers...); err != nil {
+			rs.err = err
 			return nil, err
 		}
 
@@ -109,8 +172,9 @@ func (rs *Producer) Next(rows Rows) (*bytes.Buffer, error) {
 		}
 		return buf, nil
 	}
+
 	// no more records
-	footer := Footer{rs.id, rs.count}
+	footer := Footer{rs.id, rs.count, rs.err}
 	buf := new(bytes.Buffer)
 	err := gob.NewEncoder(buf).Encode(footer)
 	if err != nil {

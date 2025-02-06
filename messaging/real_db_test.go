@@ -1,4 +1,4 @@
-package encoding
+package messaging
 
 import (
 	"database/sql"

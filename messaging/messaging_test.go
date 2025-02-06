@@ -1,64 +1,17 @@
-package encoding
+package messaging
 
 import (
 	"bytes"
 	"database/sql"
-	"encoding/gob"
 	"fmt"
 	"testing"
 	"time"
 )
 
-// db, err := sql.Open("postgres", "postgresql://name:password@postgres:5432/tests")
-var inField = []int64{1, 2, 3, 4, 5}
-var strField = []string{"A", "מקלד בעברית", "لوحة المفاتيح العربية", "我们能在周", "今 いま 私 わたし は 東京 とうきょう に", "영어에서 한국어로 번역"}
-var flField = []float64{2.12, 3.62, 4.12, 4.47, 5.30}
-var byteaField = [][]byte{[]byte{1, 2, 3, 5}, []byte{10, 9, 11, 12, 7}, []byte{1, 2, 3, 5}, []byte{1, 2, 3, 5}, []byte{10, 9, 11, 12, 7}}
-var timeField = []time.Time{
-	time.Date(2020, 1, 2, 3, 4, 5, 6, time.UTC),
-	time.Date(2021, 1, 2, 3, 4, 5, 6, time.UTC),
-	time.Date(2022, 1, 2, 3, 4, 5, 6, time.UTC),
-	time.Date(2023, 1, 2, 3, 4, 5, 6, time.UTC),
-	time.Date(2024, 1, 2, 3, 4, 5, 6, time.UTC),
-}
-
-type mockRows struct {
-	recordNum int
-}
-
-func (mockRows *mockRows) Next() bool {
-	if mockRows.recordNum < len(inField)-1 {
-		mockRows.recordNum++
-		return true
-	}
-	return false
-}
-
-func (mockRows *mockRows) Scan(dest ...any) error {
-	*(dest[0].(*any)) = inField[mockRows.recordNum]
-	*(dest[1].(*any)) = strField[mockRows.recordNum]
-	*(dest[2].(*any)) = flField[mockRows.recordNum]
-	*(dest[3].(*any)) = byteaField[mockRows.recordNum]
-	*(dest[4].(*any)) = timeField[mockRows.recordNum]
-	return nil
-}
-
-func (mockRows *mockRows) Close() error {
-	return nil
-}
-
-func (mockRows *mockRows) Columns() ([]string, error) {
-	if mockRows.recordNum >= len(inField)-1 {
-		return nil, fmt.Errorf("mockRows.recordNum is out of range")
-	}
-
-	return []string{"A", "B", "C", "D", "E"}, nil
-}
-
 func produce(t *testing.T, p MessageBuilder, rows Rows) ([]*bytes.Buffer, error) {
-	payload := make([]*bytes.Buffer, len(inField)+1)
+	payload := make([]*bytes.Buffer, len(inField)+2) // header and footer
 	cnt := 0
-	b, err := p.Header(rows)
+	b, err := p.QueryHeader(rows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +20,13 @@ func produce(t *testing.T, p MessageBuilder, rows Rows) ([]*bytes.Buffer, error)
 	for {
 		b, err = p.Next(rows)
 		if err != nil {
-			t.Logf("error on record # %d: %s", cnt, err.Error())
-			break
+			switch err {
+			case ErrNoNext:
+				payload[cnt] = b
+			default:
+				t.Logf("error on record # %d: %s", cnt, err.Error())
+			}
+			return payload, err
 		}
 		payload[cnt] = b
 		cnt++
@@ -83,19 +41,22 @@ func TestSendReceive(t *testing.T) {
 	p := &Producer{id: "test"}
 	rows := &mockRows{-1}
 
+	// func produce(t *testing.T, p MessageBuilder, rows Rows) ([]*bytes.Buffer, error) {
 	payload, _ := produce(t, p, rows)
 
 	for i := range payload {
 		t.Logf(payload[i].String())
 	}
-	footer := Footer{"test", len(payload) - 1}
-	buf := new(bytes.Buffer)
-	if err := gob.NewEncoder(buf).Encode(footer); err != nil {
-		t.Fatal(err)
-	}
-	payload = append(payload, buf)
 
-	// test messages coming out of order
+	// footer is written by MessageBuilder.Next() when Rows.Next() returned false
+	// footer := Footer{"test", len(payload) - 1}
+	// buf := new(bytes.Buffer)
+	// if err := gob.NewEncoder(buf).Encode(footer); err != nil {
+	// t.Fatal(err)
+	//}
+	// payload = append(payload, buf)
+
+	// test messages coming out of order, footer first
 	c := NewConsumer()
 	// consume footer
 	_, complete, err := c.Consume(payload[6].Bytes())
