@@ -71,7 +71,7 @@ func TestSendReceive(t *testing.T) {
 		t.Fatal("GetRows after footer only: expected ErrNotReady, got ", err)
 	}
 
-	t.Logf("\n\n ---- Consumer testing --- \n\n")
+	t.Logf("\n\n ---- Consumer testing ------------------------------- \n\n")
 	// consume last record
 	_, complete, err = c.Consume(payload[5].Bytes())
 	if complete {
@@ -84,6 +84,7 @@ func TestSendReceive(t *testing.T) {
 	if err != ErrNotReady {
 		t.Fatal("GetRows after footer only: expected ErrNotReady, got ", err)
 	}
+
 	// consume header
 	_, complete, err = c.Consume(payload[0].Bytes())
 	if complete {
@@ -92,6 +93,7 @@ func TestSendReceive(t *testing.T) {
 	if err != nil {
 		t.Fatal("last record consumed ", err)
 	}
+
 	_, err = c.GetRows("test")
 	if err != ErrNotReady {
 		t.Fatal("GetRows after footer only: expected ErrNotReady, got ", err)

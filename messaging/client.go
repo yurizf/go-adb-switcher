@@ -52,44 +52,57 @@ func (c *Consumer) newMessage(id string) {
 }
 
 func (c *Consumer) complete(id string) bool {
-	return c.headerReceived[id] && c.footerReceived[id] && c.count[id] == c.totalCnt[id]
+	complete := c.headerReceived[id] && c.footerReceived[id] && c.count[id] == c.totalCnt[id]
+	if complete {
+		// if the actual number of records < initially allocated array
+		records, _ := c.records[id]
+		rows := make([]*Row, c.count[id])
+		for i := range rows {
+			rows[i] = records[i]
+		}
+		c.records[id] = rows
+	}
+	return complete
 }
 
 // TODO: change records slice to slice-on-disk cuz can be long
 func (c *Consumer) Consume(buf []byte) (string, bool, error) {
-	var decodedValue interface{}
 
-	h := &Header{}
-	err := gob.NewDecoder(bytes.NewBuffer(buf)).Decode(h)
+	var gobType MessageType
+	err := gob.NewDecoder(bytes.NewBuffer(buf)).Decode(&gobType)
 	if err != nil {
 		return "", false, err
 	}
-	wrongType := ""
 
-	switch v := decodedValue.(type) {
-	case Header:
-		_, ok := c.records[v.HID]
-		if !ok {
-			c.newMessage(v.HID)
-		}
-		c.headerReceived[v.HID] = true
-		c.headers[v.HID] = v
-		return v.HID, c.complete(v.HID), nil
-	case Footer:
-		_, ok := c.records[v.FID]
-		if !ok {
-			c.newMessage(v.FID)
-		}
-		c.totalCnt[v.FID] = v.TotalCount
-		c.footerReceived[v.FID] = true
-		c.err = v.Err
-	case Row:
-		records, ok := c.records[v.ID]
+	switch gobType.Type() {
+	case HeaderType:
+		v, _ := gobType.(Header)
+
+		_, ok := c.records[v.ID]
 		if !ok {
 			c.newMessage(v.ID)
-			records = c.records[v.ID]
 		}
-		r := v
+		c.headerReceived[v.ID] = true
+		c.headers[v.ID] = v
+		return v.ID, c.complete(v.ID), nil
+	case FooterType:
+		v, _ := gobType.(Footer)
+		_, ok := c.records[v.ID]
+		if !ok {
+			c.newMessage(v.ID)
+		}
+		c.totalCnt[v.ID] = v.TotalCount
+		c.footerReceived[v.ID] = true
+		c.err = v.Err
+		return v.ID, c.complete(v.ID), nil
+	case RowType:
+		r, _ := gobType.(Row)
+		records, ok := c.records[r.ID]
+		if !ok {
+			c.newMessage(r.ID)
+			records = c.records[r.ID]
+		}
+
 		if r.Number >= len(records) {
 			records = make([]*Row, r.Number+1)
 			for i := range c.records[r.ID] {
@@ -100,21 +113,10 @@ func (c *Consumer) Consume(buf []byte) (string, bool, error) {
 
 		c.records[r.ID][r.Number] = &r
 		c.count[r.ID]++
-
-		if c.complete(r.ID) {
-			// if the actual number of records < initially allocated array
-			rows := make([]*Row, c.count[r.ID])
-			for i := range rows {
-				rows[i] = records[i]
-			}
-			c.records[r.ID] = rows
-		}
 		return r.ID, c.complete(r.ID), nil
-	default:
-		wrongType = fmt.Sprintf("%T", v)
 	}
 
-	return "", false, fmt.Errorf("unknown type %s", wrongType)
+	return "", false, fmt.Errorf("unknown type %s", gobType.Type())
 }
 
 func (c *Consumer) GetRows(id string) (Rows, error) {

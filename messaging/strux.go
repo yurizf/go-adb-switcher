@@ -64,12 +64,26 @@ type Insert struct {
 	RowsAffected int64
 }
 
+// this stuff turned out to be the only way
+// to make gob decode recognize unknown types
+// for some reason it stopped producing wrong type error
+
+const HeaderType = "header"
+const RowType = "row"
+const FooterType = "footer"
+
+type MessageType interface {
+	Type() string
+}
+
 type Header struct {
-	HID string
+	ID string
 	Query
 	Err error
 	Insert
 }
+
+func (h Header) Type() string { return HeaderType }
 
 type Row struct {
 	ID     string
@@ -77,11 +91,15 @@ type Row struct {
 	Fields []any
 }
 
+func (r Row) Type() string { return RowType }
+
 type Footer struct {
-	FID        string
+	ID         string
 	TotalCount int
 	Err        error
 }
+
+func (f Footer) Type() string { return FooterType }
 
 // a subset of the interface implemented (but not defined) in
 // database/sql.go

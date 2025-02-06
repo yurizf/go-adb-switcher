@@ -31,7 +31,7 @@ type Producer struct {
 	headerCalled   bool
 	columns        int
 	id             string
-	count          int
+	rowNum         int
 	firstRowFields []any
 	err            error
 }
@@ -45,9 +45,9 @@ type MessageBuilder interface {
 	Next(rows Rows) (*bytes.Buffer, error)
 }
 
-func encode(a any) (*bytes.Buffer, error) {
+func encode(mt MessageType) (*bytes.Buffer, error) {
 	buf := new(bytes.Buffer)
-	if err := gob.NewEncoder(buf).Encode(a); err != nil {
+	if err := gob.NewEncoder(buf).Encode(&mt); err != nil {
 		return nil, err
 	}
 	return buf, nil
@@ -56,7 +56,7 @@ func encode(a any) (*bytes.Buffer, error) {
 func (rs *Producer) InsertHeader(err error, nums ...int64) (*bytes.Buffer, error) {
 	rs.err = err
 	h := Header{
-		HID: rs.id,
+		ID: rs.id,
 	}
 	if err != nil {
 		h.Err = err
@@ -88,7 +88,7 @@ func (rs *Producer) QueryHeader(rows Rows) (*bytes.Buffer, error) {
 	}
 
 	h := Header{
-		HID: rs.id,
+		ID: rs.id,
 	}
 
 	if rows.Next() {
@@ -146,16 +146,16 @@ func (rs *Producer) Next(rows Rows) (*bytes.Buffer, error) {
 	if rs.firstRowFields != nil {
 		row := Row{rs.id, 0, rs.firstRowFields}
 		rs.firstRowFields = nil
-		buf := new(bytes.Buffer)
-		if err := gob.NewEncoder(buf).Encode(row); err != nil {
+		buf, err := encode(row)
+		if err != nil {
 			return nil, err
 		}
 		return buf, nil
 	}
 
 	if rows.Next() {
-		rs.count++
-		row := Row{rs.id, rs.count, make([]any, rs.columns)}
+		rs.rowNum++
+		row := Row{rs.id, rs.rowNum, make([]any, rs.columns)}
 		pointers := make([]any, rs.columns)
 		for i := range row.Fields {
 			pointers[i] = &row.Fields[i]
@@ -165,18 +165,16 @@ func (rs *Producer) Next(rows Rows) (*bytes.Buffer, error) {
 			return nil, err
 		}
 
-		buf := new(bytes.Buffer)
-		// encode header
-		if err := gob.NewEncoder(buf).Encode(row); err != nil {
+		buf, err := encode(row)
+		if err != nil {
 			return nil, err
 		}
 		return buf, nil
 	}
 
 	// no more records
-	footer := Footer{rs.id, rs.count, rs.err}
-	buf := new(bytes.Buffer)
-	err := gob.NewEncoder(buf).Encode(footer)
+	footer := Footer{rs.id, rs.rowNum + 1, rs.err}
+	buf, err := encode(footer)
 	if err != nil {
 		return nil, err
 	}
