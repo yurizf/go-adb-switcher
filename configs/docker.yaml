@@ -1,0 +1,71 @@
+# adbswitcher config used inside docker-compose.
+#
+# Hostnames here resolve via docker-compose's service network:
+#   - postgres-primary    -> target DB "primary"
+#   - postgres-reporting  -> target DB "reporting"
+#   - postgres-queue      -> reserved for the future PG queue backend
+#                            (the current build uses internal/inmem and
+#                             ignores any queue DSN).
+
+server:
+  ingress_addr: ":8080"
+  admin_addr:   ":8081"
+  shutdown_grace_seconds: 30
+
+queue:
+  max_depth_per_priority:
+    1:  1000
+    2:  1000
+    3:  2000
+    4:  2000
+    5:  4000
+    6:  4000
+    7:  4000
+    8:  8000
+    9:  8000
+    10: 8000
+  dispatcher_weights:
+    1:  1
+    2:  1
+    3:  2
+    4:  3
+    5:  5
+    6:  8
+    7:  13
+    8:  21
+    9:  34
+    10: 55
+
+callback:
+  request_timeout_seconds: 10
+  max_retries: 3
+  retry_initial_backoff_ms: 200
+  retry_max_backoff_ms: 5000
+  max_concurrent_deliveries: 64
+
+databases:
+  - name: primary
+    driver: pgx
+    dsn:    "postgres://app:app@postgres-primary:5432/app?sslmode=disable"
+    max_open_conns: 16
+    max_idle_conns: 8
+    conn_max_lifetime_seconds: 1800
+    rate_limit_per_second: 200
+    statement_timeout_seconds: 30
+
+  - name: reporting
+    driver: pgx
+    dsn:    "postgres://reporter:reporter@postgres-reporting:5432/warehouse?sslmode=disable"
+    max_open_conns: 4
+    max_idle_conns: 2
+    conn_max_lifetime_seconds: 1800
+    rate_limit_per_second: 20
+    statement_timeout_seconds: 120
+
+logging:
+  level: info
+  format: json
+
+metrics:
+  enabled: true
+  path: /metrics

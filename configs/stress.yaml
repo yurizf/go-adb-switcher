@@ -1,0 +1,54 @@
+# adbstress config.
+#
+# Mounted into the stress-client container at /etc/adbstress/config.yaml.
+# Override the hostnames if you run the binary outside docker-compose.
+
+switcher:
+  ingress_url: "http://adb-switcher:8080"
+  callback_bind_addr: "0.0.0.0:9000"
+  # Must be reachable from the switcher container. Inside the compose
+  # network this resolves to the stress-client service.
+  callback_external_url: "http://stress-client:9000"
+  http_timeout: 5s
+
+stress:
+  concurrency:    16          # parallel submitter goroutines
+  total:          50000       # 0 = unlimited (use duration instead)
+  duration:       2m          # 0 = unlimited (use total instead)
+  rate_per_sec:   0           # 0 = unbounded; otherwise token-bucket cap
+  warmup:         2s          # idle time after callback server is up
+  shutdown_grace: 30s         # how long to wait for in-flight callbacks at end
+  latency_samples: 10000      # ring-buffer size for percentile estimation
+
+report:
+  interval: 5s
+
+# Templates are picked at random, weighted by `weight` (default 1).
+# `client_id` is optional; if omitted the switcher buckets by callback URL.
+templates:
+  - name: read_simple
+    sql:           "SELECT 1"
+    priority:      5
+    database_hint: primary
+    weight:        5
+
+  - name: read_users
+    sql:           "SELECT id, name FROM users WHERE id = $1"
+    args:          [42]
+    priority:      7
+    database_hint: primary
+    weight:        3
+
+  - name: write_log
+    sql:           "INSERT INTO log (msg) VALUES ($1)"
+    args:          ["stress hit"]
+    priority:      3
+    database_hint: primary
+    weight:        2
+    client_id:     "writers"
+
+  - name: reporting_query
+    sql:           "SELECT count(*) FROM events WHERE ts > now() - interval '1 hour'"
+    priority:      4
+    database_hint: reporting
+    weight:        1
