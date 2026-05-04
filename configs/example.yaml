@@ -1,0 +1,70 @@
+server:
+  ingress_addr: ":8080"     # client task submission HTTP API
+  admin_addr:   ":8081"     # admin + health + metrics
+  shutdown_grace_seconds: 30
+
+queue:
+  # Per-priority maximum depth. Lower priorities are typically smaller so that
+  # bulk work cannot consume all memory while high-priority tasks are starved.
+  max_depth_per_priority:
+    1:  1000
+    2:  1000
+    3:  2000
+    4:  2000
+    5:  4000
+    6:  4000
+    7:  4000
+    8:  8000
+    9:  8000
+    10: 8000
+
+  # Weighted dispatcher: the dispatcher picks priorities in proportion to these
+  # weights. Higher priorities still dominate, but lower priorities are
+  # guaranteed to make progress (no starvation).
+  dispatcher_weights:
+    1:  1
+    2:  1
+    3:  2
+    4:  3
+    5:  5
+    6:  8
+    7:  13
+    8:  21
+    9:  34
+    10: 55
+
+callback:
+  # HTTP client behavior when delivering result JSON to the client URL.
+  request_timeout_seconds: 10
+  max_retries: 3
+  retry_initial_backoff_ms: 200
+  retry_max_backoff_ms: 5000
+  max_concurrent_deliveries: 64
+
+databases:
+  - name: primary
+    driver: pgx
+    dsn:    "postgres://postgres:postgres@localhost:5432/app?sslmode=disable"
+    # Throttling knobs:
+    max_open_conns: 16          # = max simultaneous in-flight queries on this DB
+    max_idle_conns: 8
+    conn_max_lifetime_seconds: 1800
+    rate_limit_per_second: 200  # token bucket over the whole DB; 0 = disabled
+    statement_timeout_seconds: 30
+
+  - name: reporting
+    driver: pgx
+    dsn:    "postgres://reporter:reporter@localhost:5432/warehouse?sslmode=disable"
+    max_open_conns: 4
+    max_idle_conns: 2
+    conn_max_lifetime_seconds: 1800
+    rate_limit_per_second: 20
+    statement_timeout_seconds: 120
+
+logging:
+  level: info       # debug | info | warn | error
+  format: json      # json | text
+
+metrics:
+  enabled: true
+  path: /metrics    # served on admin_addr

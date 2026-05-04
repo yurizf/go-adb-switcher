@@ -1,0 +1,131 @@
+# docker-compose for the adb-switcher stress harness.
+#
+# Bring everything up with:
+#   docker compose up --build
+#
+# Bring it down (preserve volumes):
+#   docker compose down
+#
+# Tear it all down (drop volumes too):
+#   docker compose down -v
+#
+# Service map:
+#   postgres-primary    target DB used by templates with database_hint=primary
+#   postgres-reporting  target DB used by database_hint=reporting
+#   postgres-queue      reserved for the future PG queue backend (currently
+#                       unused; the switcher uses internal/inmem today)
+#   adb-switcher        the switcher daemon (cmd/adbswitcher)
+#   stress-client       the load generator (cmd/adbstress); also the HTTP
+#                       receiver for result callbacks
+
+name: adb-switcher-stress
+
+services:
+
+  # -----------------------------------------------------------------------
+  # Target databases
+  # -----------------------------------------------------------------------
+
+  postgres-primary:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB:       app
+      POSTGRES_USER:     app
+      POSTGRES_PASSWORD: app
+    volumes:
+      - primary-data:/var/lib/postgresql/data
+      - ./testdata/init-primary.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      timeout:  3s
+      retries:  20
+    ports:
+      - "127.0.0.1:55432:5432"  # exposed for ad-hoc psql from host
+
+  postgres-reporting:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB:       warehouse
+      POSTGRES_USER:     reporter
+      POSTGRES_PASSWORD: reporter
+    volumes:
+      - reporting-data:/var/lib/postgresql/data
+      - ./testdata/init-reporting.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reporter -d warehouse"]
+      interval: 2s
+      timeout:  3s
+      retries:  20
+    ports:
+      - "127.0.0.1:55433:5432"
+
+  # Future PG-backed queue. The switcher does not connect to this yet;
+  # it is provisioned now so the stress harness is forward-compatible.
+  postgres-queue:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB:       switcher_queue
+      POSTGRES_USER:     switcher
+      POSTGRES_PASSWORD: switcher
+    volumes:
+      - queue-data:/var/lib/postgresql/data
+      - ./testdata/init-queue.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U switcher -d switcher_queue"]
+      interval: 2s
+      timeout:  3s
+      retries:  20
+    ports:
+      - "127.0.0.1:55434:5432"
+
+  # -----------------------------------------------------------------------
+  # Switcher daemon
+  # -----------------------------------------------------------------------
+
+  adb-switcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: adbswitcher:dev
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+      postgres-reporting:
+        condition: service_healthy
+    volumes:
+      - ./configs/docker.yaml:/etc/adbswitcher/config.yaml:ro
+    command: ["--config", "/etc/adbswitcher/config.yaml"]
+    ports:
+      - "8080:8080"   # ingress (client task submission)
+      - "8081:8081"   # admin / health / metrics
+    # No healthcheck: distroless ships no shell, no wget, and adbctl has no
+    # `health` subcommand yet. The stress-client depends on this service
+    # via `service_started`, and the switcher binds its listeners
+    # synchronously in Run, so this is sufficient for the harness.
+    # When adbctl gains a `health` command, restore a healthcheck like:
+    #   test: ["/adbctl", "health", "--addr=http://127.0.0.1:8081"]
+
+  # -----------------------------------------------------------------------
+  # Stress client
+  # -----------------------------------------------------------------------
+
+  stress-client:
+    build:
+      context: .
+      dockerfile: cmd/adbstress/Dockerfile
+    image: adbstress:dev
+    depends_on:
+      adb-switcher:
+        condition: service_started
+    volumes:
+      - ./configs/stress.yaml:/etc/adbstress/config.yaml:ro
+    command: ["--config", "/etc/adbstress/config.yaml"]
+    ports:
+      - "9000:9000"   # callback receiver (also reachable as
+                      # http://stress-client:9000 from the switcher)
+
+volumes:
+  primary-data:
+  reporting-data:
+  queue-data:

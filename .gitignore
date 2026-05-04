@@ -1,0 +1,15 @@
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+.env
+.envrc
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Saved Cursor chat transcripts (kept out of the repo).
+cursor_*.md

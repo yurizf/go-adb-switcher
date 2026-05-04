@@ -1,0 +1,41 @@
+# Keep the docker build context small and reproducible.
+
+# Build artifacts
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local environment
+.env
+.envrc
+
+# Git history (irrelevant to the image)
+.git/
+.gitignore
+
+# Saved Cursor chat transcripts
+cursor_*.md
+flows*.md
+
+# Docker artifacts (avoid recursive context bloat)
+Dockerfile
+**/Dockerfile
+docker-compose.yaml
+docker-compose.yml
+
+# Documentation that the runtime image doesn't need
+docs/
+README.md
+clients/
+
+# Test data is mounted from the host at runtime.
+testdata/

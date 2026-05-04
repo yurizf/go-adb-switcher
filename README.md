@@ -19,47 +19,80 @@ which has luckily expired. But in the nutshell:
 - When its time comes, that SQL is read from the queue and sent to DB for execution
 - The results are sent back to the server that initiated the request.
 
-There may be a wide range of implementations here. AOL used direct server-to-ADBSwitcher tcp connections but
-today a message broker can be used in both direction. An interesting organizational tidbit:
-At AOL, everything database was handled by DBAs. The regular developers didn't even know how SQL they initiate looked.
-When a developer needed some DB functionality, he'd come to DBAs and it was them who would design schema and choose
-how to accomplish the developer's need. So, all the developer/its server knew was some kind of a moniker, an id, a command
-he would send to ADBSwitcher with some parameters. And he would have no idea whether some SQL was generated on the fly
-or some DB stored procedure would be invoked. Again, it was totally up to DBAs how to implement it, unlike how people
-do it today when they use ORMs and don't even see the SQLs produced. Which pegs the DB. And as a DevOps/SRE
-engineer I had to spend at least 25% of my time chasing these issues. Yeah, it is my pet peeve.
+# ADB Switcher
 
-So, I will try to implement the concept of ADBSwither, along with the client library in Go. Go routines seem perfect 
-for what it needs, it seems to me.
+An **Asynchronous Database Switcher** written in Go. Sits between client
+applications and a fleet of databases, accepts SQL-bearing tasks over HTTP,
+queues them by priority, throttles execution to keep the databases from being
+pegged, and pushes JSON result sets back to a client-supplied callback URL.
 
-### High Level Design and Architecture
+Inspired by US Patent 6,292,800 (Eldreth / AOL, 1999) — generalized for
+modern Go runtimes, HTTP+JSON wire formats, and dynamic database membership.
 
-Let's try to define software components and then start with specing out the interfaces.
+> Status: **design / skeleton phase**. Interfaces and code stubs are in place;
+> no end-to-end execution path is wired up yet.
 
-#### Client
-- We will write a wrapper around the https://pkg.go.dev/database package exposing familiar interface. 
-My gut feeling tells me that < 10 calls should be enough. Let's try to sketch necessary calls
+## Documentation
 
-from the https://pkg.go.dev/database/sql package
-```bash
-type Rows interface {
-  Close() error
-  ColumnTypes() ([]*ColumnType, error)
-  Columns() ([]string, error)
-  Next() bool
-  Scan(dest ...any) 
-}
+Read these in order:
 
-- There will be an API call from this wrapper library that "executes" an SQL. It's signature should look something like this:
+1. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — components, data flow,
+   concurrency model.
+2. [`docs/INTERFACES.md`](docs/INTERFACES.md) — HTTP+JSON contracts for
+   ingress, callbacks, and admin.
+3. [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — process layout, runtime
+   topology, configuration, lifecycle.
+4. [`docs/SCALING.md`](docs/SCALING.md) — vertical & horizontal scaling,
+   throttling design, HA story.
+5. [`docs/DECISIONS.md`](docs/DECISIONS.md) — Architecture Decision Record
+   log (ADRs).
 
-db.Query(sql string, callback func(r Rows) errpr)
+## Repository layout
+
 ```
-- a call from this wrapper library that executes SQL would assign a unique ID to the statement and send ID+SQL as a message to the ADBSwitcher
-- when the client reads the response (from a message broker) it recognizes that ID, parses types and values encoded in the reply message,
-  instantiates a type implementing the Rows interface and calls the specified callback 
-- from the implementation angle, a go routine will be reading from the message broker and will spawn a go routine with the callback
-- seems like starting with encoding/serialization/deserialization of arbitrary SQL query results is the right thing to do
-  https://cs.opensource.google/go/go/+/master:src/database/sql/convert.go;l=230;drc=ce7ea0a6a529ce91327900e29afc3abd620030b4;bpv=0;bpt=1
-- we will start with "encoding/gob" serialization
+adb-switcher/
+├── cmd/
+│   ├── adbswitcher/        # daemon entrypoint
+│   └── adbctl/             # admin CLI
+├── internal/
+│   ├── config/             # YAML config loader
+│   ├── task/               # Task / Result domain types
+│   ├── queue/              # priority queue interface + in-memory impl
+│   ├── dispatcher/         # priority-aware scheduler
+│   ├── registry/           # dynamic database registry
+│   ├── pool/               # *sql.DB lifecycle wrapper
+│   ├── engine/             # execution engine + throttling
+│   ├── callback/           # HTTP result sender
+│   ├── ingress/            # task submission HTTP server
+│   ├── admin/              # admin HTTP server
+│   ├── metrics/            # Prometheus metrics
+│   └── server/             # composition root (wires everything)
+├── clients/
+│   ├── go/                 # Go client library (TBD)
+│   └── python/             # Python asyncio client library (TBD)
+├── configs/
+│   └── example.yaml
+├── docs/
+└── Makefile
+```
 
+## Quick build (once Go is installed)
 
+```bash
+make build       # builds bin/adbswitcher and bin/adbctl
+make run         # runs adbswitcher with configs/example.yaml
+make test        # runs go test ./...
+make lint        # go vet + staticcheck if installed
+```
+
+If Go is not installed:
+
+```bash
+sudo snap install go --classic     # or: sudo apt install golang-go
+```
+
+This project targets **Go 1.22+** (uses `http.ServeMux` method patterns).
+
+## License
+
+TBD.
